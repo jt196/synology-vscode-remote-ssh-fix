@@ -36,14 +36,20 @@ None of this is Synology-specific malice or a broken NAS — it's Remote-SSH's L
 
 If you're also seeing the connection succeed briefly and then cycle/reconnect every ~5 seconds forever (`listen EINVAL` on a `vscode-ssh-askpass-*.sock` path, macOS only) — that was a real regression in Remote-SSH `0.123.0`, fixed upstream in `0.124.0`. Update the "Remote - SSH" extension in VS Code first ([tracking issue](https://github.com/microsoft/vscode-remote-release/issues/11672)). It's unrelated to the getconf/musl issues below but commonly hit right alongside them.
 
-## Fix
+## Fix - Option 1: glibc shim
 
-1. Copy this repo onto your NAS (e.g. `git clone` if git is available, or just copy `restore-on-boot.sh` and `ld-musl-x86_64.so.1` into the same directory over SSH/SFTP/Synology's own File Station).
+1. Copy this repo onto your NAS (e.g. `git clone` if git is available, or just copy the scripts into the same directory over SSH/SFTP/Synology's own File Station).
 2. SSH in and run it once with root:
    ```sh
-   sudo sh restore-on-boot.sh
+   sudo sh install-glibc-shims.sh
    ```
 3. Retry the VS Code connection.
+
+This script makes VS Code **detect DSM as a glibc environment** so it downloads and runs the native glibc server build (`server-linux-x64`), which works natively without musl patches. It does this by installing a tiny `ldd` shim in `/usr/bin` that reports the real glibc version.
+
+### Fix - Option 2: `restore-on-boot.sh` (musl loader fallback)
+
+This script copies `ld-musl-x86_64.so.1` to `/lib` and patches `getconf` in `/usr/bin`. It works by providing the musl loader that Remote-SSH's Alpine build requires, but it may still hit `libstdc++` symbol mismatches on some DSM versions.
 
 ### Make it survive a DSM upgrade (recommended)
 
@@ -52,13 +58,13 @@ If you're also seeing the connection succeed briefly and then cycle/reconnect ev
 **DSM Control Panel → Task Scheduler → Create → Triggered Task → User-defined script**
 - User: `root` (needed to write to `/usr/bin` and `/lib`)
 - Event: **Boot-up**
-- Run command: full path to `restore-on-boot.sh` wherever you put it, e.g. `/volume1/homes/<you>/synology-vscode-remote-ssh-fix/restore-on-boot.sh`
+- Run command: full path to whichever script you used, e.g. `/volume1/homes/<you>/synology-vscode-remote-ssh-fix/restore-on-boot.sh` or `/volume1/homes/<you>/synology-vscode-remote-ssh-fix/install-glibc-shims.sh`
 
-The script is idempotent — it only writes anything if a file is actually missing, so it's safe to run on every boot.
+Both scripts are idempotent — they only write anything if a file is actually missing, so it's safe to run on every boot. You can safely run **both** scripts — they touch different files (`install-glibc-shims.sh` writes `/usr/bin/ldd`, `restore-on-boot.sh` writes `/lib/ld-musl-x86_64.so.1` and `/usr/bin/getconf`) and don't conflict with each other.
 
-## If you still hit the `libstdc++` relocation crash
+### If you still hit the `libstdc++` relocation crash (musl loader method)
 
-The musl loader alone doesn't fix everything on every DSM version. If you still see:
+The musl loader alone doesn't fix everything on every DSM version. If you used `restore-on-boot.sh` and still see:
 ```
 Error relocating /lib/libstdc++.so.6: __strftime_l: symbol not found
 ```
